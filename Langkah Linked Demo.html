@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Langkah - Linked Visual and Audio Demo (WebGL + Web Audio + WebXR)</title>
+<!--
+  HCI Assignment 2 - Section 7.0 demo (Visual and Audio Design)
+  Screens from the Langkah high-fidelity prototype, linked into one flow:
+    Home -> Focus Timer (SCRN 9) -> Show on my desk -> Totem preview (10A) -> Camera access (10B)
+         -> Find your desk (10C) -> Place your totem (10D) -> AR Focus session (10E) -> AR pause (10F)
+    Home -> "Simulate stress spike" -> Stress relief (SCRN 11) -> Support at Taylor's (SCRN 17)
+    Focus Timer / Phone-down mode -> Done (chime)
+    Home / Phone-down mode -> Pause menu (SCRN 12) -> Break timer (SCRN 13)
+
+  Standard APIs used:
+    - WebGL (through the Three.js library)  -> 3D breathing sphere and the 3D focus totem
+    - Web Audio API                         -> calm tone that follows the breathing, and white noise for breaks
+    - WebXR Device API                      -> "Place on my desk (AR)" (only on phones that support AR)
+
+  How to run: open this file in Chrome (needs internet once, to load Three.js).
+  Sound starts after your first tap (browsers block sound before a tap).
+  AR only works on an AR-capable phone over https or localhost. Everywhere else the demo
+  falls back to the normal 3D view, exactly like the "Choose without AR" button.
+-->
+<style>
+  :root { --bg:#f2faf7; --stress:#c3e8de; --ink:#0d3d34; --muted:#5d6b67; --mint:#a6e3d6; --teal:#3aa593; }
+  * { box-sizing:border-box; }
+  html,body { height:100%; margin:0; }
+  body { background:#dfe9e6; font-family:"Inter","Segoe UI",system-ui,-apple-system,sans-serif; color:var(--ink);
+         display:flex; align-items:center; justify-content:center; }
+  .phone { position:relative; width:min(402px,100vw); height:min(874px,100vh); background:var(--bg);
+           border-radius:28px; overflow:hidden; box-shadow:0 10px 40px rgba(13,61,52,.25); }
+  .screen { position:absolute; inset:0; display:none; flex-direction:column; align-items:center; padding:26px 22px 22px; }
+  .screen.active { display:flex; }
+  #s-stress { background:var(--stress); }
+  #s-focus { color:var(--ink); }
+  h1 { font-size:28px; line-height:1.15; margin:18px 0 6px; align-self:flex-start; }
+  .center { text-align:center; align-self:center; }
+  .sub { color:var(--muted); margin:0 0 12px; align-self:flex-start; font-size:15px; }
+  .sub.center { align-self:center; text-align:center; }
+  .chip { background:#fff; color:#2d7a69; font-weight:700; font-size:13px; padding:9px 16px; border-radius:14px;
+          box-shadow:0 3px 8px rgba(13,61,52,.15); align-self:flex-start; }
+  .chip.mint { background:#d9f1ea; }
+  .card { width:100%; background:#fff; border-radius:16px; padding:16px; box-shadow:0 4px 12px rgba(13,61,52,.12); margin-top:12px; }
+  .btn { width:100%; border:0; border-radius:14px; padding:16px 12px; margin-top:10px; font:inherit; font-weight:700;
+         font-size:17px; cursor:pointer; color:var(--ink); background:#fff; }
+  .hbar { width:100%; display:flex; justify-content:space-between; margin-bottom:10px; }
+  .ibtn { width:38px; height:38px; border:0; border-radius:10px; background:#fff; color:var(--ink); font-size:20px; cursor:pointer; box-shadow:0 3px 8px rgba(13,61,52,.18); display:flex; align-items:center; justify-content:center; }
+  .burger { display:flex; flex-direction:column; gap:4px; } .burger i { display:block; width:16px; height:2.5px; background:var(--ink); border-radius:2px; }
+  .hl { align-self:flex-start; margin:0 0 6px; font-size:28px; }
+  .hrow { display:flex; justify-content:space-between; font-size:14px; padding:14px 16px; }
+  .exam { width:100%; margin-top:12px; background:#fdf0dc; border-radius:12px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between; color:#7a4b12; }
+  .replan { border:1.5px solid #8a5a1c; background:transparent; color:#7a4b12; font:inherit; font-weight:700; border-radius:10px; padding:8px 18px; cursor:pointer; }
+  .btn.primary { background:var(--mint); border:1.5px solid #7fcab9; }
+  .btn.outline { background:transparent; border:1.5px solid var(--teal); color:#1f6e60; }
+  .btn.dark { background:transparent; border:1.5px solid #fff; color:#fff; }
+  .btn:focus-visible, input:focus-visible, .opt:focus-visible { outline:3px solid #0d3d34; outline-offset:2px; }
+  #s-focus .btn:focus-visible { outline-color:#fff; }
+  .spacer { flex:1; }
+  .stage { position:relative; width:100%; }
+  canvas { display:block; width:100%; height:100%; }
+  .back { align-self:flex-start; background:#fff; border:0; width:40px; height:40px; border-radius:10px; font-size:20px;
+          box-shadow:0 3px 8px rgba(13,61,52,.15); cursor:pointer; }
+
+  /* stress relief */
+  #breathStage { height:min(380px,42vh); margin-top:6px; }
+  #phase { position:absolute; left:0; right:0; top:50%; transform:translateY(-50%); text-align:center;
+           font-weight:800; font-size:22px; pointer-events:none; }
+  #stressTimer { font-size:34px; font-weight:800; margin:2px 0 6px; }
+  .tones { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+  .tones input { width:20px; height:20px; accent-color:var(--teal); }
+
+  /* totem preview */
+  #totemStage { height:min(330px,38vh); background:linear-gradient(#f4fcf9,#dff3ec); border-radius:18px;
+                box-shadow:0 4px 12px rgba(13,61,52,.15); touch-action:none; cursor:grab; }
+  .hint { position:absolute; bottom:10px; left:50%; transform:translateX(-50%); background:#d9f1ea; color:#2d7a69;
+          font-weight:700; font-size:13px; padding:6px 14px; border-radius:12px; pointer-events:none; }
+  .note { width:100%; margin-top:14px; padding:12px; border-radius:12px; background:#e3f4ee; font-size:14px; color:#3c6a60; }
+
+  /* focus session */
+  #focusCard { background:#fff; color:var(--ink); }
+  /* full-screen AR camera screens (simulated desk view behind the interface) */
+  .screen.ar { padding:0; }
+  .ar .bgcv { position:absolute; inset:0; } .ar .bgcv canvas { position:absolute; inset:0; width:100%; height:100%; }
+  .ar .ui { position:relative; z-index:2; width:100%; height:100%; display:flex; flex-direction:column; align-items:center; padding:26px 22px 22px; pointer-events:none; }
+  .ar .ui .card, .ar .ui .btn, .ar .ui .back, .ar .ui .pill, .ar .ui .chip { pointer-events:auto; }
+  .ar { touch-action:none; cursor:grab; user-select:none; }
+  .demohint { position:absolute; left:50%; top:62px; transform:translateX(-50%); z-index:3; background:rgba(13,61,52,.82); color:#fff; font-size:12.5px;
+              padding:7px 12px; border-radius:14px; white-space:nowrap; pointer-events:none; }
+  .ar .dim { position:absolute; inset:0; background:rgba(28,43,40,.8); z-index:1; }
+  .ar .back { background:#fff; }
+  .pill { background:#0d3d34; color:#fff; font-weight:700; font-size:14px; padding:10px 16px; border-radius:20px; border:0; cursor:pointer; }
+  .outline-dash { position:absolute; left:50%; top:60%; width:78%; height:22%; transform:translate(-50%,-50%) perspective(300px) rotateX(35deg);
+                  border:3px dashed rgba(255,255,255,.9); border-radius:14px; z-index:1; animation:pulse 1.6s ease-in-out infinite; pointer-events:none; }
+  @keyframes pulse { 50% { opacity:.4; } }
+  #inset { display:none; position:absolute; right:12px; bottom:214px; width:252px; height:160px; border-radius:12px; overflow:hidden; border:2px solid #fff;
+           box-shadow:0 3px 10px rgba(0,0,0,.35); z-index:11; pointer-events:none; background:#dfe6e2; }
+  #inset canvas { position:absolute; inset:0; width:100%; height:100%; }
+  #inset .lab { position:absolute; left:6px; top:5px; background:rgba(13,61,52,.85); color:#fff; font-size:11px; padding:2px 7px; border-radius:8px; }
+  .hs { position:absolute; left:0; top:0; z-index:3; display:none; border:0; border-radius:16px; background:rgba(255,255,255,.94); color:#0d3d34; font-weight:800; font-size:13px;
+        padding:7px 11px; cursor:pointer; box-shadow:0 0 0 4px rgba(255,196,120,.55), 0 3px 8px rgba(0,0,0,.3); animation:hsPulse 1.6s ease-in-out infinite; }
+  @keyframes hsPulse { 50% { box-shadow:0 0 0 8px rgba(255,196,120,.15), 0 3px 8px rgba(0,0,0,.3); } }
+  @media (prefers-reduced-motion: reduce) { .hs { animation:none; } }
+  @media (prefers-reduced-motion: reduce) { .outline-dash { animation:none; } }
+  .ringwrap { position:relative; width:250px; height:250px; margin:18px auto 8px; }
+  .ringwrap svg { width:100%; height:100%; transform:rotate(-90deg); }
+  .ringwrap .mid { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  #timerTime { font-size:50px; font-weight:800; } .peach { background:#fdebd3; color:#7a4a10; }
+  .grid { background-image:linear-gradient(rgba(255,255,255,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.07) 1px,transparent 1px);
+          background-size:34px 34px; }
+  .row { display:flex; gap:10px; width:100%; }
+
+  /* pause menu */
+  .opt { display:flex; align-items:center; gap:14px; width:100%; background:#fff; border:0; border-radius:14px; padding:14px 16px;
+         margin-top:12px; text-align:left; font:inherit; cursor:pointer; box-shadow:0 4px 10px rgba(13,61,52,.1); color:var(--ink); }
+  .opt .t { font-weight:700; } .opt .d { font-size:13px; color:var(--muted); }
+  .opt .tick { margin-left:auto; width:24px; height:24px; border-radius:50%; background:var(--teal); color:#fff; font-size:14px;
+               display:none; align-items:center; justify-content:center; }
+  .opt[aria-pressed="true"] .tick { display:flex; }
+
+  /* break timer */
+  .ring { position:relative; width:260px; height:260px; margin:36px auto 10px; }
+  .ring svg { width:100%; height:100%; transform:rotate(-90deg); }
+  .ring .mid { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  #breakTime { font-size:52px; font-weight:800; } .ring .of { color:var(--muted); }
+
+  /* support sheet */
+  .sheet { position:absolute; left:0; right:0; bottom:0; background:#f4fbf8; border-radius:24px 24px 0 0; padding:22px; z-index:6;
+           transform:translateY(105%); transition:transform .3s ease; box-shadow:0 -8px 24px rgba(13,61,52,.2); }
+  .sheet.open { transform:translateY(0); }
+  .sheet h2 { margin:0 0 4px; font-size:20px; } .sheet .hours { color:var(--muted); margin:0 0 12px; font-size:14px; }
+  .sheet .row .btn { margin-top:0; }
+  .overlay { position:absolute; inset:0; z-index:8; display:none; flex-direction:column; align-items:center; padding:60px 28px 28px; }
+  .overlay.show { display:flex; }
+  #dialer { background:#1d2523; color:#fff; text-align:center; }
+  #dialer .av { width:96px; height:96px; border-radius:50%; background:var(--mint); color:#0d3d34; font-size:42px; display:flex; align-items:center; justify-content:center; margin:30px 0 18px; }
+  #dialer h2 { font-size:21px; margin:0 0 6px; } #dialer .num { color:#b9c9c5; margin:0; } #dialer .st { color:#9fe6d6; margin:18px 0 0; font-size:18px; }
+  #dialer .end { margin-top:auto; width:72px; height:72px; border-radius:50%; background:#d64545; border:0; color:#fff; font-size:26px; cursor:pointer; }
+  #booking { background:#f4fbf8; }
+  #booking h2 { margin:0 0 4px; align-self:flex-start; } #booking .lbl { align-self:flex-start; font-weight:700; margin:18px 0 8px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; align-self:flex-start; }
+  .chips button { border:1.5px solid #7fcab9; background:#fff; border-radius:12px; padding:10px 14px; font:inherit; cursor:pointer; color:var(--ink); }
+  .chips button[aria-pressed="true"] { background:var(--mint); font-weight:700; }
+  .demo-tag { position:absolute; left:12px; right:12px; bottom:10px; text-align:center; font-size:12px; color:#7b8a86; }
+  #dialer .demo-tag { color:#8fa19c; }
+  #musicApp { background:#1d2b35; color:#fff; z-index:10; padding:52px 18px 18px; align-items:stretch; }
+  #musicApp .top { font-weight:800; font-size:20px; margin-bottom:6px; }
+  #away { background:#e6eaed; z-index:10; padding:52px 18px 18px; align-items:stretch; }
+  #away .top { font-weight:800; font-size:20px; color:#33414a; margin-bottom:12px; }
+  #away .post { background:#fff; border-radius:14px; padding:14px; margin-bottom:12px; box-shadow:0 2px 6px rgba(0,0,0,.08); }
+  #away .bar { height:10px; border-radius:6px; background:#d5dce0; margin:8px 0; } #away .pic { height:90px; border-radius:10px; background:#c7d1d8; margin-top:8px; }
+  #banner { position:absolute; top:12px; left:12px; right:12px; z-index:12; background:#fff; border-radius:16px; padding:14px 16px;
+            box-shadow:0 8px 24px rgba(13,61,52,.3); transform:translateY(-140%); transition:transform .35s ease; cursor:pointer; border:0; text-align:left; font:inherit; color:var(--ink); }
+  #banner.show { transform:translateY(0); } #banner .app { font-size:12px; color:var(--muted); font-weight:700; letter-spacing:.4px; }
+  @media (prefers-reduced-motion: reduce) { #banner { transition:none; } }
+  #nowPlaying { position:absolute; top:12px; left:12px; right:12px; z-index:13; display:flex; align-items:center; gap:12px; background:rgba(29,43,53,.96); color:#fff; border-radius:18px; padding:10px 14px 10px 10px;
+                box-shadow:0 10px 26px rgba(0,0,0,.35); transform:translateY(-150%); transition:transform .4s ease; pointer-events:none; }
+  #nowPlaying.show { transform:translateY(0); }
+  #nowPlaying .cover { width:48px; height:48px; border-radius:10px; flex:none; background:linear-gradient(135deg,#6aa89a,#2e5d54) center/cover; display:flex; align-items:center; justify-content:center; font-size:22px; }
+  #nowPlaying .app { font-size:11px; letter-spacing:.5px; color:#a9c0cc; font-weight:700; }
+  #nowPlaying .ttl { font-weight:800; font-size:15px; } #nowPlaying .art { font-size:13px; color:#cfe3de; }
+  #nowPlaying .ctl { margin-left:auto; font-size:20px; letter-spacing:6px; }
+  @media (prefers-reduced-motion: reduce) { #nowPlaying { transition:none; } }
+
+  .toast { position:absolute; left:16px; right:16px; top:14px; background:#0d3d34; color:#fff; padding:12px 14px; border-radius:12px;
+           font-size:14px; z-index:9; display:none; }
+
+  /* demo controls (not part of the app) */
+  .demo { position:fixed; top:10px; right:10px; background:#fff; border-radius:12px; padding:10px; font-size:12px;
+          box-shadow:0 4px 14px rgba(0,0,0,.15); display:flex; flex-direction:column; gap:6px; z-index:20; }
+  .demo b { font-size:11px; letter-spacing:.5px; color:#5d6b67; }
+  .demo button { font:inherit; border:1px solid #7fcab9; background:#e3f4ee; border-radius:8px; padding:7px 10px; cursor:pointer; color:#0d3d34; }
+  #apipills { position:absolute; top:5px; left:0; right:0; display:flex; justify-content:center; gap:5px; z-index:11; pointer-events:none; }
+  .apitag { font-size:10.5px; font-weight:800; padding:2px 8px; border-radius:10px; color:#fff; display:inline-block; }
+  .t-WebGL { background:#0f6e56; } .t-WebAudio { background:#185fa5; } .t-WebXR { background:#534ab7; } .t-Simulated { background:#854f0b; }
+  #apipanel { position:fixed; left:16px; top:10px; width:300px; background:#fff; border-radius:12px; padding:12px 14px; box-shadow:0 4px 14px rgba(0,0,0,.15); z-index:20; font-size:13px; }
+  #apipanel h2 { font-size:11px; letter-spacing:.5px; color:#5d6b67; margin:0 0 4px; }
+  #apipanel .scr { font-weight:800; font-size:15px; margin:0 0 10px; color:#0d3d34; }
+  #apipanel .arow { margin-bottom:10px; display:block; } #apipanel .arow p { margin:4px 0 0; color:#33433f; line-height:1.4; }
+  body.noapi #apipanel, body.noapi #apipills { display:none; }
+  @media (max-width:1060px) { #apipanel { display:none; } }
+  @media (min-width:1061px) { #apipills { display:none; } }
+  @media (max-width:760px){
+    body { align-items:flex-start; }
+    .phone { height:calc(100vh - 50px); border-radius:0 0 24px 24px; }
+    .demo { top:auto; bottom:0; left:0; right:0; flex-direction:row; align-items:center; justify-content:center; border-radius:0; padding:8px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .sheet { transition:none; } }
+</style>
+</head>
+<body>
+<aside id="apipanel" aria-live="polite"></aside>
+<main class="phone" aria-label="Langkah prototype demo">
+  <div id="apipills" aria-hidden="true"></div>
+
+  <!-- HOME (SCRN 5) -->
+  <section class="screen active" id="s-home">
+    <div class="hbar">
+      <button class="ibtn" aria-label="Menu"><span class="burger"><i></i><i></i><i></i></span></button>
+      <button class="ibtn" aria-label="Pause for a moment" data-go="pause">&#9825;</button>
+    </div>
+    <h1 class="hl">Good morning, Aina</h1>
+    <p class="sub">Ready for one small step?</p>
+    <span class="chip" style="align-self:flex-start">Calm today &middot; HRV normal</span>
+    <div class="card">
+      <div style="font-size:13px;color:var(--ink)">Today's next step &middot; HCI assignment</div>
+      <h2 style="margin:14px 0 8px;font-size:22px;line-height:1.2">Open the assignment brief and read Q1</h2>
+      <div style="font-size:13px;color:var(--muted)">~5 min &middot; Attached: HCI_assignment.pdf</div>
+      <button class="btn primary" id="startBtn" data-go="timer" style="margin-top:22px">Start 5 min</button>
+      <div class="center" style="font-size:13px;color:var(--muted);margin-top:10px">Swap task &#8635;</div>
+    </div>
+    <div class="card hrow"><span>My group assignment</span><span>&gt;</span></div>
+    <div class="exam"><div><b>Exam week detected</b><div style="font-size:13px">Want a smarter plan?</div></div><button type="button" class="replan">Replan</button></div>
+    <div class="spacer"></div>
+    <button class="btn outline" type="button" id="brainDump">&#127908;&nbsp;&nbsp;Add a brain dump</button>
+  </section>
+
+  <!-- TOTEM PREVIEW (SCRN 10A) -->
+  <section class="screen" id="s-totem">
+    <button class="back" data-go="timer" aria-label="Back">&lt;</button>
+    <h1>Meet your focus totem</h1>
+    <p class="sub">A small 3D marker that sits on your desk while you work, so your step stays in view</p>
+    <div class="stage" id="totemStage"><canvas id="totemGL" aria-hidden="true"></canvas><div class="hint">Drag to rotate</div></div>
+    <div class="note">&#128274; The camera stays on your phone. Nothing is recorded or uploaded.</div>
+    <div class="spacer"></div>
+    <button class="btn primary" data-go="camera">Place on my desk (AR)</button>
+    <button class="btn outline" data-go="noar">Choose without AR</button>
+  </section>
+
+  <!-- FOCUS TIMER (SCRN 9) -->
+  <section class="screen" id="s-timer">
+    <span class="chip center" style="align-self:center">Focus sprint</span>
+    <p class="sub center" style="margin:10px 0 0;align-self:center">HCI Assignment</p>
+    <div class="ringwrap">
+      <svg viewBox="0 0 120 120" aria-hidden="true">
+        <circle cx="60" cy="60" r="52" fill="none" stroke="#dff1ec" stroke-width="13"/>
+        <circle id="timerArc" cx="60" cy="60" r="52" fill="none" stroke="#3aa593" stroke-width="13" stroke-dasharray="326.7" stroke-dashoffset="0"/>
+      </svg>
+      <div class="mid"><div id="timerTime">04:32</div><div style="color:var(--muted)">remaining</div></div>
+    </div>
+    <div class="card center"><b>Open the assignment brief and read Q1</b><div style="font-size:13px;color:var(--muted);margin-top:6px">&#128206; brief.pdf</div></div>
+    <div class="spacer"></div>
+    <div class="row"><button class="btn outline" data-go="pause">Pause</button><button class="btn primary" data-go="done">I am done</button></div>
+    <button class="btn peach" data-go="totem">Show on my desk</button>
+  </section>
+
+  <!-- CAMERA ACCESS (SCRN 10B) -->
+  <section class="screen" id="s-camera">
+    <button class="back" data-go="totem" aria-label="Back">&lt;</button>
+    <div style="margin-top:70px;font-size:80px;color:var(--teal)">&#128247;</div>
+    <h1 class="center" style="margin-top:14px">Turn on your camera</h1>
+    <p class="sub center" style="align-self:center">Langkah needs it to place your focus totem on your desk.</p>
+    <div class="card center" style="font-size:14px">The camera stays on your phone. Nothing is recorded or uploaded.</div>
+    <div class="spacer"></div>
+    <button class="btn primary" id="allowCam">Allow camera</button>
+    <button class="btn outline" data-go="timer">Use the normal timer</button>
+  </section>
+
+  <!-- FOCUS WITHOUT AR -->
+  <section class="screen" id="s-noar">
+    <button class="back" data-go="totem" aria-label="Back" style="align-self:flex-start">&lt;</button>
+    <h1 style="margin-top:14px">Focus without AR</h1>
+    <p class="sub">No camera needed. How would you like to work?</p>
+    <button class="opt" type="button" data-go="phonedown" style="margin-top:18px"><span>&#128241;</span><span><div class="t">Phone-down mode</div><div class="d">Leave the phone flat on your desk. If you pick it up, Langkah checks in gently</div></span></button>
+    <button class="opt" type="button" data-go="timer"><span>&#9201;</span><span><div class="t">Normal timer</div><div class="d">Just a simple countdown for your step</div></span></button>
+    <div class="spacer"></div>
+    <div class="note">&#128274; Nothing is recorded or uploaded.</div>
+  </section>
+
+  <!-- FIND YOUR DESK (SCRN 10C) -->
+  <section class="screen ar" id="s-find">
+    <div class="bgcv"><canvas id="findGL" aria-hidden="true"></canvas></div>
+    <div class="outline-dash" aria-hidden="true"></div>
+    <div class="demohint">Demo: drag to look around your room</div>
+    <div class="ui">
+      <button class="back" data-go="camera" aria-label="Back" style="align-self:flex-start">&lt;</button>
+      <span class="chip mint" style="margin-top:-34px;align-self:center">AR &middot; Finding your desk</span>
+      <div class="spacer"></div>
+      <div class="card center" style="margin-bottom:10px"><b>Move your phone slowly</b><div style="font-size:14px;color:var(--muted);margin-top:4px">Point at a flat, well-lit spot on your desk</div></div>
+      <button class="btn outline" data-go="noar" style="background:#fff">Choose without AR</button>
+    </div>
+  </section>
+
+  <!-- PLACE YOUR TOTEM (SCRN 10D) -->
+  <section class="screen ar" id="s-place">
+    <div class="bgcv"><canvas id="placeGL" aria-hidden="true"></canvas></div>
+    <div class="demohint">Demo: drag to look around, then tap your desk to choose a spot</div>
+    <div class="ui">
+      <button class="back" data-go="find" aria-label="Back" style="align-self:flex-start">&lt;</button>
+      <span class="chip mint" style="margin-top:-34px;align-self:center">AR &middot; Surface found</span>
+      <div class="spacer"></div>
+      <div class="card center" style="margin-bottom:10px"><b>Tap to place your totem</b><div style="font-size:14px;color:var(--muted);margin-top:4px">Pick a spot you can see while you work</div></div>
+      <button class="btn primary" data-go="focus">Place here</button>
+    </div>
+  </section>
+
+  <!-- AR FOCUS SESSION (SCRN 10E) -->
+  <section class="screen ar" id="s-focus">
+    <div class="bgcv"><canvas id="focusGL" aria-hidden="true"></canvas></div>
+    <div class="demohint" id="focusHint" style="top:auto;bottom:150px;white-space:normal;text-align:center;width:84%">Demo: drag to turn the phone. Tap something tempting</div>
+    <button class="hs" data-k="phone">&#128241; Phone</button><button class="hs" data-k="tv">&#128250; TV</button><button class="hs" data-k="snack">&#127850; Snacks</button>
+    <div class="ui">
+      <span class="chip mint" style="align-self:center">AR &middot; Focus session</span>
+      <div class="card center" style="margin-top:14px;width:100%">
+        <div style="color:var(--muted);font-size:14px">HCI assignment</div>
+        <div style="font-weight:800;font-size:18px;margin:6px 0 10px">Open assignment brief and read Q1</div>
+        <span class="chip mint" id="focusTime" style="display:inline-block">04:32 left</span>
+      </div>
+      <div style="margin-top:8px"><span class="chip mint" id="trk" style="display:inline-block;pointer-events:none">&#9679; Totem in view</span>
+      </div>
+      <div class="spacer"></div>
+      <button class="pill" data-go="timer">Exit AR, keep timer</button>
+      <div class="row" style="margin-top:12px"><button class="btn" data-go="anchor">Pause</button><button class="btn primary" data-go="done">I am done</button></div>
+    </div>
+  </section>
+
+  <!-- STRESS RELIEF (SCRN 11) -->
+  <section class="screen" id="s-stress">
+    <span class="chip center" style="align-self:center">Heart rate above your baseline</span>
+    <h1 class="center">Let us take 2 minutes</h1>
+    <p class="sub center">Follow the circle. Nothing is due right now</p>
+    <div class="stage" id="breathStage"><canvas id="breathGL" aria-hidden="true"></canvas>
+      <div id="phase" role="status" aria-live="polite">Breathe in</div></div>
+    <div id="stressTimer" aria-label="Time left">2:00</div>
+    <label class="tones"><input type="checkbox" id="tonesBox" checked> Calm tones on</label>
+    <div class="spacer"></div>
+    <button class="btn primary" id="talk">Talk to Taylor's Counselling</button>
+    <button class="btn" data-go="home">I am fine, continue</button>
+    <section class="sheet" id="sheet" aria-label="Support at Taylor's">
+      <h2>Counselling and Psychological Services</h2>
+      <p class="hours">9am - 9pm</p>
+      <div class="row"><button class="btn primary" id="callBtn">Call</button><button class="btn outline" id="bookBtn">Book a visit</button></div>
+      <div class="note">Nothing is shared with the university unless you choose to contact them.</div>
+      <button class="btn" id="closeSheet" style="margin-top:12px;border:1.5px solid #bcd">Back</button>
+    </section>
+  </section>
+
+  <!-- AR PAUSE (SCRN 10F) -->
+  <section class="screen ar" id="s-anchor">
+    <div class="bgcv"><canvas id="anchorGL" aria-hidden="true"></canvas></div>
+    <div class="dim"></div>
+    <div class="ui" style="z-index:2">
+      <span class="chip mint" style="align-self:center">AR &middot; Anchor paused</span>
+      <div class="card center" style="margin-top:14px;width:100%">
+        <b style="font-size:18px">Ready to come back to your desk?</b>
+        <div style="font-size:13px;color:var(--muted);margin:6px 0 4px">Your totem and timer are saved at <span id="savedAt">4:32</span></div>
+        <button class="btn primary" data-go="focus">Back to my desk</button>
+        <button class="btn outline" data-go="find">Place it again</button>
+        <button class="btn outline" data-go="timer">Continue without AR</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- PHONE-DOWN MODE (SCRN 10C) -->
+  <section class="screen" id="s-phonedown" style="background:var(--stress)">
+    <span class="chip center" style="align-self:center">Phone-down mode</span>
+    <p class="sub center" style="margin-top:10px;align-self:center">HCI Assignment</p>
+    <h1 class="center" style="font-size:26px;margin-top:0">Open the assignment brief and read Q1</h1>
+    <div class="stage" id="pdStage" style="height:min(280px,32vh)"><canvas id="pdGL" aria-hidden="true"></canvas>
+      <div id="pdTime" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:40px;font-weight:800">04:32</div></div>
+    <div class="card" style="display:flex;gap:12px;align-items:flex-start;font-size:14px"><span>&#128241;</span><span>Phone flat on your desk? Lift it and Langkah will check in gently, with no alarm</span></div>
+    <div class="spacer"></div>
+    <button class="btn outline" data-go="done">I am done</button>
+  </section>
+
+  <!-- DONE (SCRN 10D) -->
+  <section class="screen" id="s-done">
+    <div style="width:110px;height:110px;border-radius:50%;background:var(--mint);margin-top:70px;display:flex;align-items:center;justify-content:center;font-size:54px;color:#3b4b47">&#10003;</div>
+    <h1 class="center" style="margin-top:22px">Nice, you started</h1>
+    <p class="sub center" style="align-self:center">1 step done today</p>
+    <div class="card" style="margin-top:22px"><div style="font-size:12px;color:var(--muted);letter-spacing:.5px">NEXT UP</div>
+      <div style="font-weight:800;margin:6px 0 2px">List what Q1 asks for</div><div style="font-size:13px;color:var(--muted)">About 5 mins</div></div>
+    <div class="spacer"></div>
+    <button class="btn primary" data-go="timer">Next small step</button>
+    <button class="btn outline" data-go="home">That is enough for now</button>
+  </section>
+
+  <!-- PAUSE MENU (SCRN 12) -->
+  <section class="screen" id="s-pause">
+    <h1>Taking a pause? That's fine</h1>
+    <span class="chip mint">No streak lost</span>
+    <button class="opt" aria-pressed="false"><span>&#128694;</span><span><div class="t">Take a short walk</div><div class="d">5 minutes away from the screen</div></span><span class="tick">&#10003;</span></button>
+    <button class="opt" aria-pressed="false"><span>&#128167;</span><span><div class="t">Drink some water</div><div class="d">A quick reset</div></span><span class="tick">&#10003;</span></button>
+    <button class="opt" id="noiseOpt" aria-pressed="true"><span>&#128266;</span><span><div class="t">White noise</div><div class="d">Calm background sound</div></span><span class="tick">&#10003;</span></button>
+    <button class="opt" id="musicOpt" aria-pressed="false"><span>&#127925;</span><span><div class="t">Listen to music</div><div class="d">Play it in your own music app. We keep time</div></span><span class="tick">&#10003;</span></button>
+    <button class="opt" aria-pressed="false"><span>&#8646;</span><span><div class="t">Try an easier step</div><div class="d">Swap for something lighter</div></span><span class="tick">&#10003;</span></button>
+    <div class="spacer"></div>
+    <button class="btn primary" id="startBreak">Start my break</button>
+    <button class="btn outline" data-go="timer">Back to my step</button>
+  </section>
+
+  <!-- BREAK TIMER (SCRN 13) -->
+  <section class="screen" id="s-break" style="background:#f2faf7">
+    <button class="back" data-go="pause" aria-label="Back">&lt;</button>
+    <span class="chip mint" style="align-self:center;margin-top:-34px">Break in progress</span>
+    <div class="ring">
+      <svg viewBox="0 0 120 120" aria-hidden="true">
+        <circle cx="60" cy="60" r="52" fill="none" stroke="#fbe5cc" stroke-width="13"/>
+        <circle id="breakArc" cx="60" cy="60" r="52" fill="none" stroke="#e8770e" stroke-width="13" stroke-linecap="butt"
+                stroke-dasharray="326.7" stroke-dashoffset="0"/>
+      </svg>
+      <div class="mid"><div id="breakTime">05:00</div><div class="of">of 5:00 break</div></div>
+    </div>
+    <p class="center" style="margin:0">Rest your eyes. Your task will wait for you</p>
+    <div class="card" style="display:flex;align-items:center;gap:12px"><span id="breakIcon">&#128266;</span><b id="noiseLabel">White noise playing</b></div>
+    <div class="spacer"></div>
+    <button class="btn primary" data-go="timer">I am ready, continue</button>
+    <button class="btn outline" data-go="home">End break early</button>
+  </section>
+
+
+  <!-- Simulated phone dialler (what Call would show) -->
+  <div class="overlay" id="dialer" role="dialog" aria-label="Calling">
+    <div class="av">&#9990;</div>
+    <h2>Counselling and Psychological Services</h2>
+    <p class="num" id="dialNum"></p>
+    <p class="st" id="dialSt">Calling...</p>
+    <button class="end" id="endCall" aria-label="End call">&#9743;</button>
+    <div class="demo-tag">Demo of the phone's dialler. No real call is made.</div>
+  </div>
+
+  <!-- Simulated booking page (what Book a visit would show) -->
+  <div class="overlay" id="booking" role="dialog" aria-label="Book a visit">
+    <h2>Book a visit</h2>
+    <p class="sub" style="margin:0">Counselling and Psychological Services &middot; 9am - 9pm</p>
+    <div class="lbl">Day</div>
+    <div class="chips" id="dayChips"><button aria-pressed="false">Mon</button><button aria-pressed="true">Tue</button><button aria-pressed="false">Wed</button><button aria-pressed="false">Thu</button><button aria-pressed="false">Fri</button></div>
+    <div class="lbl">Time</div>
+    <div class="chips" id="timeChips"><button aria-pressed="false">10:00</button><button aria-pressed="true">14:00</button><button aria-pressed="false">16:00</button><button aria-pressed="false">19:00</button></div>
+    <div class="note" id="bookNote">You choose what to share. Nothing is sent to the university until you confirm.</div>
+    <div class="spacer"></div>
+    <button class="btn primary" id="confirmBook">Confirm request</button>
+    <button class="btn outline" id="cancelBook">Cancel</button>
+    <div class="demo-tag" style="position:static;margin-top:10px">Demo of the booking page. Nothing is sent.</div>
+  </div>
+
+  <!-- Simulated distraction: the student leaves Langkah for another app -->
+  <div class="overlay" id="away" aria-label="Another app (demo)">
+    <div class="top">Social feed <span style="font-weight:600;font-size:13px;color:#6a7a84">(demo of another app)</span></div>
+    <div class="post"><div class="bar" style="width:40%"></div><div class="bar"></div><div class="pic"></div></div>
+    <div class="post"><div class="bar" style="width:55%"></div><div class="bar"></div><div class="bar" style="width:80%"></div></div>
+    <div class="post"><div class="bar" style="width:35%"></div><div class="pic"></div></div>
+    <div class="demo-tag">Demo: the student has left Langkah. No real app is shown.</div>
+  </div>
+  <div id="nowPlaying" role="status" aria-live="polite"><div class="cover" id="npCover">&#127925;</div>
+    <div><div class="app">MUSIC APP &middot; now playing</div><div class="ttl" id="npTitle">Ditto</div><div class="art" id="npArtist">NewJeans</div></div>
+    <div class="ctl">&#9208;</div></div>
+  <button id="banner" aria-live="polite"><div class="app">LANGKAH &middot; now</div>
+    <div id="bnTitle" style="font-weight:800;margin:4px 0 2px">Your totem is waiting</div>
+    <div id="bnSub" style="font-size:14px;color:var(--muted)">Ready to come back to one small step? Tap to return.</div></button>
+
+  <div id="inset" aria-label="Room view, demo only"><canvas id="insetGL" aria-hidden="true"></canvas><span class="lab">Room view (demo)</span></div>
+
+  <div class="toast" id="toast" role="status"></div>
+</main>
+
+<div class="demo" aria-label="Demo controls (not part of the app)">
+  <b>DEMO CONTROLS</b>
+  <button id="apiBtn" aria-pressed="true">API labels: on</button>
+  <button data-go="home">Home</button>
+  <button data-go="stress">Simulate stress spike</button>
+  <button id="distractBtn">Simulate distraction</button>
+  <button data-go="phonedown">Phone-down mode</button>
+  <button id="liftBtn">Simulate phone lift</button>
+  <button id="breakSkipBtn">Skip to end of break</button>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+/* ------------------------- Settings you can change ------------------------- */
+const SESSION_SECONDS = 120;   // stress relief length
+const BOX = 4;                 // box breathing 4-4-4-4: breathe in, hold, breathe out, hold (seconds each)
+const BREAK_SECONDS  = 300;    // 5 minute break
+const FOCUS_SECONDS  = 272;    // 04:32 left
+// Demo number only. TODO: replace with the real Taylor's Counselling number before submitting.
+// In the real app, Call would be a link such as <a href="tel:+60123456789"> that opens the phone's dialler.
+// Here it is simulated, so the demo never dials a real number.
+const SUPPORT_NUMBER = '+60 12-345 6789';
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const $ = (id) => document.getElementById(id);
+
+/* ------------------------- Screen navigation ------------------------- */
+let current = 'home', bannerMode = 'scn', breakDone = false, scn = null, tvOn = false, pulseStart = 0, findTimer = null, sessionStart = performance.now();
+function go(name) {
+  clearTimeout(findTimer); clearScnTimers(); $('away').classList.remove('show'); $('banner').classList.remove('show'); $('nowPlaying').classList.remove('show');
+  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+  $('s-' + name).classList.add('active');
+  if (name !== 'focus') resetScenario();
+  leave(current); current = name; enter(name);
+}
+document.addEventListener('click', (e) => {
+  initAudio();                                    // first tap unlocks sound
+  const t = e.target.closest('[data-go]');
+  if (t) go(t.dataset.go);
+});
+function leave(n) { if (n === 'break') { noiseTo(0); } if (n === 'stress') { toneTo(0); $('sheet').classList.remove('open'); $('dialer').classList.remove('show'); $('booking').classList.remove('show'); clearInterval(callTimer); } }
+/* API labels (demo only): which standard API each screen uses, for Section 7.0 */
+const API = {
+  home:      ['Home', []],
+  timer:     ['Focus Timer', []],
+  noar:      ['Focus without AR', []],
+  totem:     ['Totem preview', [['WebGL', 'Three.js draws the 3D totem. Drag to rotate it.']]],
+  camera:    ['Camera access', [['WebXR', 'Allow camera starts a real AR session with hit-testing on a supported phone. Other devices use the simulated room.']]],
+  find:      ['Find your desk', [['WebGL', 'The 3D room that the camera sweeps across.'], ['WebXR', 'Real app: plane detection finds the desk. Simulated here.']]],
+  place:     ['Place your totem', [['WebGL', 'Ghost totem and desk. A tap casts a ray onto the desk.'], ['WebXR', 'Real app: a hit-test places the anchor. Simulated here.']]],
+  focus:     ['AR focus session', [['WebGL', 'The phone view and the room-view inset: two renderers drawing one 3D scene.'], ['WebXR', 'Real app: tracking keeps the totem anchored. Simulated here.'], ['WebAudio', 'A soft chime when the reminder appears.'], ['Simulated', 'Leaving the app and lifting the phone. A real app would use app lifecycle events and motion sensors.']]],
+  anchor:    ['AR pause', [['WebGL', 'The dimmed room view with the saved totem.']]],
+  stress:    ['Stress relief', [['WebGL', 'The breathing sphere grows and shrinks with box breathing (4-4-4-4).'], ['WebAudio', 'A calm tone whose volume and brightness follow the breath. Calm tones on switches it.']]],
+  pause:     ['Pause menu', [['WebAudio', 'White noise made in code: looped random noise through a filter.']]],
+  break:     ['Break timer', [['WebAudio', 'White noise while the break runs, and a chime when it ends.']]],
+  phonedown: ['Phone-down mode', [['WebGL', 'A slow pulsing sphere on a quiet screen.'], ['WebAudio', 'A soft chime when the phone is picked up (lift is simulated here).']]],
+  done:      ['Done', [['WebAudio', 'A soft two-note completion chime.']]],
+};
+const TAGNAME = { WebGL: 'WebGL', WebAudio: 'Web Audio', WebXR: 'WebXR', Simulated: 'Simulated' };
+function renderApi(n) {
+  const [title, items] = API[n] || [n, []], panel = $('apipanel'), pills = $('apipills');
+  panel.replaceChildren(); pills.replaceChildren();
+  const h = document.createElement('h2'); h.textContent = 'VISUAL AND AUDIO APIs (SECTION 7.0)';
+  const t = document.createElement('div'); t.className = 'scr'; t.textContent = title; panel.append(h, t);
+  if (!items.length) { const p = document.createElement('p'); p.style.color = '#5d6b67'; p.textContent = 'No visual or audio API on this screen. It is a normal interface.'; panel.append(p); }
+  items.forEach(([k, text]) => {
+    const row = document.createElement('div'); row.className = 'arow';
+    const tag = document.createElement('span'); tag.className = 'apitag t-' + k; tag.textContent = TAGNAME[k];
+    const p = document.createElement('p'); p.textContent = text; row.append(tag, p); panel.append(row);
+    const pill = tag.cloneNode(true); pills.append(pill);
+  });
+}
+$('apiBtn').addEventListener('click', () => {
+  const on = $('apiBtn').getAttribute('aria-pressed') !== 'true';
+  $('apiBtn').setAttribute('aria-pressed', String(on)); $('apiBtn').textContent = 'API labels: ' + (on ? 'on' : 'off'); document.body.classList.toggle('noapi', !on);
+});
+
+function enter(n) {
+  renderApi(n);
+  $('inset').style.display = n === 'focus' ? 'block' : 'none';
+  if (n === 'stress') { stressStart = performance.now(); stressRunning = true; }
+  if (n === 'find')   { Object.assign(cam, { ...POSES.home, yaw: 0.9, pitch: -0.12 }); glide(POSES.home, 3200); findTimer = setTimeout(() => { if (current === 'find') go('place'); }, 3500); }   // simulated: surface found after a moment
+  if (n === 'anchor') { $('savedAt').textContent = fmt(Math.max(0, FOCUS_SECONDS - Math.floor((performance.now() - sessionStart) / 1000))); }
+  if (n === 'phonedown') { pdStart = performance.now(); }
+  if (n === 'done')   { chime(); }
+  if (n === 'break')  {
+    breakStart = performance.now(); breakDone = false;
+    const music = $('musicOpt').getAttribute('aria-pressed') === 'true';
+    if (!music && $('noiseOpt').getAttribute('aria-pressed') === 'true') noiseTo(0.18);
+    $('breakIcon').innerHTML = music ? '&#127925;' : '&#128266;';
+    if (music) { later(900, () => $('nowPlaying').classList.add('show')); later(6500, () => $('nowPlaying').classList.remove('show')); }
+    $('noiseLabel').textContent = music ? 'Play your music in any app. We keep time and chime when your break ends' : (noiseOn() ? 'White noise playing' : 'White noise off');
+  }
+  resizeAll();
+}
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 3500); }
+
+/* ------------------------- Web Audio API ------------------------- */
+let A = null;
+function initAudio() {
+  if (A) { if (A.ctx.state === 'suspended') A.ctx.resume(); return; }
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  // calm tone: two soft sine notes a fifth apart, through a low-pass filter
+  const toneGain = ctx.createGain(); toneGain.gain.value = 0;
+  const toneFilter = ctx.createBiquadFilter(); toneFilter.type = 'lowpass'; toneFilter.frequency.value = 700;
+  toneFilter.connect(toneGain); toneGain.connect(ctx.destination);
+  [174.61, 261.63].forEach((f, i) => {
+    const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f; o.detune.value = i ? 3 : -3;
+    const g = ctx.createGain(); g.gain.value = i ? 0.35 : 0.5; o.connect(g); g.connect(toneFilter); o.start();
+  });
+  // white noise: a short random buffer, looped, softened by a low-pass filter
+  const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+  const nf = ctx.createBiquadFilter(); nf.type = 'lowpass'; nf.frequency.value = 900;
+  const noiseGain = ctx.createGain(); noiseGain.gain.value = 0;
+  src.connect(nf); nf.connect(noiseGain); noiseGain.connect(ctx.destination); src.start();
+  A = { ctx, toneGain, toneFilter, noiseGain };
+}
+function toneTo(v, f) { if (!A) return; A.toneGain.gain.setTargetAtTime(v, A.ctx.currentTime, 0.25); if (f) A.toneFilter.frequency.setTargetAtTime(f, A.ctx.currentTime, 0.25); }
+function noiseTo(v) { if (!A) return; A.noiseGain.gain.setTargetAtTime(v, A.ctx.currentTime, 0.3); }
+function noiseOn() { return $('noiseOpt').getAttribute('aria-pressed') === 'true'; }
+// soft two-note chime when a step is completed (Done screen)
+function chime() {
+  if (!A) return;
+  const t0 = A.ctx.currentTime;
+  [523.25, 659.25].forEach((f, i) => {
+    const o = A.ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f;
+    const g = A.ctx.createGain(); const st = t0 + i * 0.18;
+    g.gain.setValueAtTime(0.0001, st); g.gain.exponentialRampToValueAtTime(0.12, st + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, st + 1.2);
+    o.connect(g); g.connect(A.ctx.destination); o.start(st); o.stop(st + 1.3);
+  });
+}
+
+/* ------------------------- WebGL (Three.js) helpers ------------------------- */
+function makeView(canvasId, camZ) {
+  const canvas = $(canvasId);
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 50); camera.position.set(0, 0, camZ);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.9));
+  const key = new THREE.PointLight(0xffffff, 60, 0, 2); key.position.set(-3, 3.5, 5); scene.add(key);
+  const view = { canvas, renderer, scene, camera };
+  view.resize = () => {
+    const r = canvas.parentElement.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    renderer.setSize(r.width, r.height, false); camera.aspect = r.width / r.height; camera.updateProjectionMatrix();
+  };
+  return view;
+}
+function makeTotem(color = 0xb4ebdd) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.5, 1.0, 8, 32),
+    new THREE.MeshPhysicalMaterial({ color, emissive: 0x5fc3ab, emissiveIntensity: 0.4, roughness: 0.35, clearcoat: 0.6 }));
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.85, 0.9, 64).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x9fe6d6, transparent: true, opacity: 0.9, side: THREE.DoubleSide }));
+  ring.position.y = -1.0;
+  const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.8, 48).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.18 }));
+  shadow.position.y = -1.02;
+  g.add(body, ring, shadow); return g;
+}
+
+// 1) stress relief: breathing sphere
+const breath = makeView('breathGL', 9.5);
+const sphere = new THREE.Mesh(new THREE.SphereGeometry(1.5, 64, 64),
+  new THREE.MeshPhysicalMaterial({ color: 0xb4ebdd, emissive: 0x5fc3ab, emissiveIntensity: 0.35, roughness: 0.35, clearcoat: 0.6, clearcoatRoughness: 0.4 }));
+const bring = new THREE.Mesh(new THREE.RingGeometry(2.38, 2.42, 128), new THREE.MeshBasicMaterial({ color: 0x6fbfae, transparent: true, opacity: 0.9, side: THREE.DoubleSide }));
+breath.scene.add(sphere, bring);
+
+// 2) totem preview (drag to rotate)
+const totemV = makeView('totemGL', 6.5);
+const totemP = makeTotem(); totemP.scale.setScalar(1.1); totemV.scene.add(totemP);
+let dragging = false, lastX = 0, spin = 0.4;
+const ts = $('totemStage');
+ts.addEventListener('pointerdown', (e) => { dragging = true; lastX = e.clientX; ts.setPointerCapture(e.pointerId); });
+ts.addEventListener('pointermove', (e) => { if (dragging) { totemP.rotation.y += (e.clientX - lastX) * 0.012; lastX = e.clientX; } });
+ts.addEventListener('pointerup', () => dragging = false);
+
+// 3) the four AR camera screens look into one simulated room, as if the student were sitting at the desk
+/* ---- A simulated room (the "camera view"): a desk with a laptop, plus the things that tempt a student away: phone on the bed, TV, snacks ---- */
+function woodTexture(rx = 3, ry = 2, base = '#a98562') {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 512;
+  const g = c.getContext('2d'); g.fillStyle = base; g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 150; i++) {
+    const y = Math.random() * 512;
+    g.strokeStyle = `rgba(${60 + Math.random() * 40 | 0},${40 + Math.random() * 30 | 0},20,${0.05 + Math.random() * 0.12})`;
+    g.lineWidth = 1 + Math.random() * 3; g.beginPath(); g.moveTo(0, y);
+    g.bezierCurveTo(150, y + Math.random() * 14 - 7, 350, y + Math.random() * 14 - 7, 512, y + Math.random() * 10 - 5); g.stroke();
+  }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const DESK_Y = 0.75, TS = 0.11;                               // desk height in metres, and the totem's size (about 22 cm tall)
+const room = new THREE.Scene(); room.background = new THREE.Color(0xdfe6e2);
+const std = (color, rough = 0.7, metal = 0, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal, ...extra });
+const box = (w, h, d, mat, x, y, z, parent = room) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); parent.add(m); return m; };
+const plane = (w, h, mat, x, y, z, rx = 0, ry = 0) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); m.position.set(x, y, z); m.rotation.set(rx, ry, 0); room.add(m); return m; };
+
+// lights: soft daylight from the window, a ceiling lamp, and glows that switch on during the distraction demos
+room.add(new THREE.AmbientLight(0xffffff, 0.55), new THREE.HemisphereLight(0xffffff, 0x9a8b78, 0.9));
+const sunL = new THREE.DirectionalLight(0xfff3df, 1.3); sunL.position.set(0.5, 2.6, -2); sunL.target.position.set(0, 0.7, 1.5); room.add(sunL, sunL.target);
+const lampL = new THREE.PointLight(0xfff0d8, 9, 0, 2); lampL.position.set(0, 2.55, 2); room.add(lampL);
+const tvLight = new THREE.PointLight(0x7fb2ff, 0, 0, 2); tvLight.position.set(2.5, 1.2, 2.2); room.add(tvLight);
+const phoneLight = new THREE.PointLight(0x9cc4ff, 0.15, 0, 2); phoneLight.position.set(-2.4, 0.75, 2.2); room.add(phoneLight);
+
+// shell: floor, walls, ceiling
+plane(6, 6, new THREE.MeshStandardMaterial({ map: woodTexture(5, 5, '#b99a76'), roughness: 0.85 }), 0, 0, 2, -Math.PI / 2);
+const wallMat = std(0xe9e3d5, 0.95), accentMat = std(0xb9d6cb, 0.95);
+plane(6, 2.8, accentMat, 0, 1.4, -1);                       // back wall (behind the desk)
+plane(6, 2.8, wallMat, 0, 1.4, 5, 0, Math.PI);              // front wall (behind the student)
+plane(6, 2.8, wallMat, -3, 1.4, 2, 0, Math.PI / 2);         // left wall (the bed)
+plane(6, 2.8, wallMat, 3, 1.4, 2, 0, -Math.PI / 2);         // right wall (the TV)
+plane(6, 6, std(0xf4f1ea, 1), 0, 2.8, 2, Math.PI / 2);     // ceiling
+plane(2.4, 2.4, std(0x9fcfc2, 1), 0, 0.01, 2.2, -Math.PI / 2).geometry = new THREE.CircleGeometry(0.8, 48);   // rug
+room.children[room.children.length - 1].rotation.x = -Math.PI / 2;
+const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.16, 24, 16), std(0xfff6e0, 0.4, 0, { emissive: 0xffe8b8, emissiveIntensity: 1 })); lamp.position.set(0, 2.62, 2); room.add(lamp);
+
+// window above the desk
+box(1.3, 1.1, 0.04, std(0xffffff, 0.5), 0, 1.6, -0.98);
+plane(1.18, 0.98, new THREE.MeshBasicMaterial({ color: 0xcfeaff }), 0, 1.6, -0.955);
+box(0.04, 0.98, 0.02, std(0xffffff, 0.5), 0, 1.6, -0.94); box(1.18, 0.04, 0.02, std(0xffffff, 0.5), 0, 1.6, -0.94);
+
+// the desk
+const deskMat = new THREE.MeshStandardMaterial({ map: woodTexture(2, 1), roughness: 0.75 });
+box(1.5, 0.04, 0.72, deskMat, 0, DESK_Y - 0.02, -0.58);
+[[-0.7, -0.28], [0.7, -0.28], [-0.7, -0.86], [0.7, -0.86]].forEach(([x, z]) => box(0.05, DESK_Y - 0.04, 0.05, std(0x6b5640, 0.7), x, (DESK_Y - 0.04) / 2, z));
+// laptop (open, screen glowing)
+const lap = new THREE.Group(); lap.position.set(-0.38, DESK_Y, -0.62); lap.rotation.y = 0.18; room.add(lap);
+box(0.34, 0.015, 0.23, std(0xc3c8ca, 0.4, 0.6), 0, 0.0075, 0, lap);
+const scr = box(0.34, 0.22, 0.01, std(0x1f2325, 0.5), 0, 0.12, -0.115, lap); scr.rotation.x = -0.22;
+const scrFace = new THREE.Mesh(new THREE.PlaneGeometry(0.31, 0.19), new THREE.MeshStandardMaterial({ color: 0xf2f6f4, emissive: 0xcfe9e2, emissiveIntensity: 0.7 })); scrFace.position.z = 0.0055; scr.add(scrFace);
+// notebook, pen, mug
+const nb = new THREE.Group(); nb.position.set(0.42, DESK_Y, -0.5); nb.rotation.y = -0.3; room.add(nb);
+box(0.21, 0.012, 0.28, std(0x2e5d54, 0.7), 0, 0.006, 0, nb); box(0.19, 0.018, 0.26, std(0xf1ece0, 0.9), 0, 0.02, 0, nb);
+const pen = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.15, 12), std(0x1e3a8a, 0.4)); pen.rotation.z = Math.PI / 2; pen.rotation.y = 0.5; pen.position.set(0.22, DESK_Y + 0.008, -0.22); room.add(pen);
+const mug = new THREE.Group(); mug.position.set(-0.68, DESK_Y, -0.38); room.add(mug);
+const cupM = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.036, 0.09, 24), std(0xf4f4f0, 0.35)); cupM.position.y = 0.045; mug.add(cupM);
+const coffee = new THREE.Mesh(new THREE.CircleGeometry(0.034, 24).rotateX(-Math.PI / 2), std(0x4a2e1c, 0.3)); coffee.position.y = 0.088; mug.add(coffee);
+const handleM = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.006, 8, 16, Math.PI), std(0xf4f4f0, 0.35)); handleM.position.set(0.042, 0.047, 0); handleM.rotation.z = -Math.PI / 2; mug.add(handleM);
+
+// shelf with books, and a plant (back wall)
+box(1.1, 0.04, 0.22, std(0x8a6b4f, 0.7), -1.9, 1.35, -0.88);
+[0x2e5d54, 0xc9885a, 0x405a8a, 0xd9c36a, 0x8d4f5f, 0x5f8f7f].forEach((c, i) => box(0.07, 0.22 + (i % 3) * 0.04, 0.16, std(c, 0.8), -2.3 + i * 0.12, 1.37 + 0.11 + (i % 3) * 0.02, -0.88));
+const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.11, 0.28, 20), std(0xb9774f, 0.8)); pot.position.set(2.4, 0.14, -0.55); room.add(pot);
+[[0, 0.5, 0, 0.2], [0.1, 0.38, 0.06, 0.15], [-0.1, 0.42, -0.05, 0.16]].forEach(([x, y, z, r]) => { const l = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), std(0x4f8f66, 0.9)); l.position.set(2.4 + x, y, -0.55 + z); room.add(l); });
+
+// LEFT: the bed, with a phone lying on it (temptation 1)
+box(0.95, 0.3, 1.95, std(0x7b5f45, 0.7), -2.45, 0.15, 2.6);
+box(0.9, 0.16, 1.9, std(0xf3efe6, 0.9), -2.45, 0.38, 2.6);
+box(0.9, 0.05, 1.2, std(0x6aa89a, 0.9), -2.45, 0.49, 2.1);
+box(0.6, 0.1, 0.3, std(0xffffff, 0.9), -2.45, 0.5, 3.4);
+const phoneBody = box(0.075, 0.01, 0.15, std(0x1a1f22, 0.3), -2.4, 0.535, 2.2); phoneBody.rotation.y = 0.4;
+const phoneScr = new THREE.Mesh(new THREE.PlaneGeometry(0.065, 0.135).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x9cc4ff, emissive: 0x7fb0ff, emissiveIntensity: 1.2 })); phoneScr.position.y = 0.0055; phoneBody.add(phoneScr);
+
+// RIGHT: sofa and TV (temptation 2)
+box(0.8, 0.4, 1.7, std(0x6d8fa6, 0.9), 1.9, 0.2, 2.2); box(0.18, 0.45, 1.7, std(0x5d7f96, 0.9), 1.5, 0.6, 2.2);
+box(0.4, 0.4, 1.6, std(0x5b4636, 0.7), 2.78, 0.2, 2.2); box(0.05, 0.7, 1.2, std(0x15191a, 0.4), 2.93, 1.0, 2.2);
+const tvMat = new THREE.MeshStandardMaterial({ color: 0x161c1b, emissive: 0x6aa8ff, emissiveIntensity: 0, roughness: 0.3 });
+plane(1.12, 0.62, tvMat, 2.9, 1.0, 2.2, 0, -Math.PI / 2);
+
+// FRONT: door, and a mini fridge with snacks (temptation 3)
+box(0.95, 2.0, 0.05, std(0xcdbba0, 0.8), 1.2, 1.0, 4.97); box(0.05, 0.05, 0.08, std(0x8a8f92, 0.3, 0.8), 1.58, 1.0, 4.92);
+box(0.6, 1.15, 0.6, std(0xdfe5e8, 0.35, 0.3), -1.5, 0.575, 4.65); box(0.04, 0.4, 0.03, std(0x8a8f92, 0.3, 0.8), -1.25, 0.8, 4.33);
+
+// the focus totem, placed on the desk (one shared object, seen from every AR screen)
+const totem = makeTotem(); room.add(totem);
+const totemMats = []; totem.traverse(o => { if (o.isMesh && o.material.isMeshPhysicalMaterial) totemMats.push(o.material); });
+let ghostOn = false;
+function setGhost(on) { if (on === ghostOn) return; ghostOn = on; totemMats.forEach(m => { m.transparent = on; m.opacity = on ? 0.5 : 1; m.needsUpdate = true; }); }
+
+
+/* ---- Room-view extras: a faceless student figure, a chair, a phone stand, and the phone with its field of view.
+   They sit on layer 1, so the phone's own camera never sees them; only the small room-view inset does. ---- */
+const fmat = { skin: std(0xe8cfb4, 0.8), shirt: std(0x2e5d54, 0.8), pants: std(0x3d4a63, 0.85), shoe: std(0x2b2f33, 0.7) };
+const cap = (r, len, mat, y) => { const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 4, 10), mat); m.position.y = y; return m; };
+const joint = (parent, x, y) => { const g = new THREE.Group(); g.position.set(x, y, 0); parent.add(g); return g; };
+const fig = new THREE.Group(), body = new THREE.Group(); fig.add(body); room.add(fig);
+body.add(cap(0.13, 0.3, fmat.shirt, 0.3));
+const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 12), fmat.skin); head.position.y = 0.67; body.add(head);
+const J = {};
+[['L', -0.08], ['R', 0.08]].forEach(([n, x]) => {
+  const hip = joint(body, x, 0); hip.add(cap(0.07, 0.3, fmat.pants, -0.2));
+  const knee = joint(hip, 0, -0.4); knee.add(cap(0.06, 0.3, fmat.pants, -0.2));
+  const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.05, 0.17), fmat.shoe); shoe.position.set(0, -0.43, -0.04); knee.add(shoe);
+  J['hip' + n] = hip; J['knee' + n] = knee;
+});
+[['L', -0.2], ['R', 0.2]].forEach(([n, x]) => {
+  const sh = joint(body, x, 0.48); sh.add(cap(0.05, 0.18, fmat.shirt, -0.14));
+  const el = joint(sh, 0, -0.29); el.add(cap(0.045, 0.16, fmat.skin, -0.12));
+  J['sh' + n] = sh; J['el' + n] = el;
+});
+const chairMat = std(0x6b5b4a, 0.8);
+box(0.42, 0.04, 0.42, chairMat, -0.25, 0.43, 0.26); box(0.42, 0.5, 0.04, chairMat, -0.25, 0.7, 0.49);
+[[-0.42, 0.1], [-0.08, 0.1], [-0.42, 0.42], [-0.08, 0.42]].forEach(([x, z]) => box(0.03, 0.41, 0.03, chairMat, x, 0.205, z));
+const stand = new THREE.Group(); room.add(stand);
+const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 1.36, 10), std(0x444b50, 0.5, 0.5)); pole.position.set(0, 0.68, 1.5); stand.add(pole);
+const baseD = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.02, 24), std(0x444b50, 0.5, 0.5)); baseD.position.set(0, 0.01, 1.5); stand.add(baseD);
+// the phone: a small body plus a see-through pyramid that shows what its camera can see
+const rig = new THREE.Group(); rig.rotation.order = 'YXZ'; room.add(rig);
+const phBody = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.155, 0.012), std(0x14181a, 0.3)); phBody.position.z = 0.012; rig.add(phBody);
+const phScr = new THREE.Mesh(new THREE.PlaneGeometry(0.065, 0.14), new THREE.MeshBasicMaterial({ color: 0xbfe9dd })); phScr.position.z = 0.0185; rig.add(phScr);
+function frustumGeo(L, w, h) {
+  const a = [0, 0, 0], c = [[-w, -h, -L], [w, -h, -L], [w, h, -L], [-w, h, -L]], pos = [];
+  const tri = (x, y, z) => pos.push(...x, ...y, ...z);
+  for (let i = 0; i < 4; i++) tri(a, c[i], c[(i + 1) % 4]);
+  tri(c[0], c[2], c[1]); tri(c[0], c[3], c[2]);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); return g;
+}
+const fGeo = frustumGeo(1.3, 0.4, 0.88);
+rig.add(new THREE.Mesh(fGeo, new THREE.MeshBasicMaterial({ color: 0x1D9E75, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false })));
+rig.add(new THREE.LineSegments(new THREE.EdgesGeometry(fGeo), new THREE.LineBasicMaterial({ color: 0x0F6E56 })));
+// a ring and a thin beam so the small totem can be spotted in the room view
+const halo = new THREE.Mesh(new THREE.RingGeometry(0.13, 0.17, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x1D9E75 })); room.add(halo);
+const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.5, 8), new THREE.MeshBasicMaterial({ color: 0x1D9E75, transparent: true, opacity: 0.55 })); room.add(beam);
+[fig, chairMat && room.children.filter(o => o.isMesh && o.material === chairMat), stand, rig, halo, beam].flat().forEach(o => o.traverse(n => n.layers.set(1)));
+
+// the student's state: where they are, how they stand, and the joint angles that follow it
+const FIGP = {
+  home:  { x: -0.25, z: 0.22, rot: 0,            y: 0.5,  pose: 'sit' },
+  phone: { x: -2.25, z: 2.55, rot: -Math.PI / 2, y: 0.55, pose: 'sit',   carry: true },
+  tv:    { x: 1.75,  z: 2.2,  rot: -Math.PI / 2, y: 0.47, pose: 'sit',   carry: true },
+  snack: { x: -1.5,  z: 3.95, rot: Math.PI,      y: 0.84, pose: 'stand', carry: true },
+};
+const fs = { x: -0.25, z: 0.22, rot: 0, rotT: 0, y: 0.5, yT: 0.5, pose: 'sit', carry: false, reach: false };
+const jc = { hipL: 0, hipR: 0, kneeL: 0, kneeR: 0, shL: 0, shR: 0, elL: 0, elR: 0 };
+let figAnim = null;
+function figGo(key, ms) {
+  const to = FIGP[key], dx = to.x - fs.x, dz = to.z - fs.z;
+  fs.carry = !!to.carry; fs.reach = false;
+  if (reduceMotion || Math.abs(dx) + Math.abs(dz) < 0.01) { Object.assign(fs, { x: to.x, z: to.z, rot: to.rot, rotT: to.rot, y: to.y, yT: to.y, pose: to.pose }); figAnim = null; return; }
+  figAnim = { fx: fs.x, fz: fs.z, tx: to.x, tz: to.z, t0: performance.now(), ms };
+  fs.pose = 'stand'; fs.yT = 0.84; fs.rotT = Math.atan2(-dx, -dz);
+  later(ms, () => { fs.pose = to.pose; fs.rotT = to.rot; fs.yT = to.y; });
+}
+function figReset() { Object.assign(fs, { x: -0.25, z: 0.22, rot: 0, rotT: 0, y: 0.5, yT: 0.5, pose: 'sit', carry: false, reach: false }); figAnim = null; }
+function stepFig(now, t) {
+  let walking = false;
+  if (figAnim) {
+    const k = Math.min(1, (now - figAnim.t0) / figAnim.ms), e = k * k * (3 - 2 * k);
+    fs.x = figAnim.fx + (figAnim.tx - figAnim.fx) * e; fs.z = figAnim.fz + (figAnim.tz - figAnim.fz) * e;
+    walking = k < 1; if (k >= 1) figAnim = null;
+  }
+  fs.rot += wrapPI(fs.rotT - fs.rot) * 0.12; fs.y += (fs.yT - fs.y) * 0.12;
+  const T = { hipL: 0, hipR: 0, kneeL: 0, kneeR: 0, shL: 0, shR: 0, elL: 0, elR: 0 };
+  if (walking) {
+    const w = Math.sin(t * 6);
+    T.hipL = w * 0.55; T.hipR = -w * 0.55; T.kneeL = -Math.max(0, Math.sin(t * 6 + 1.2)) * 0.7; T.kneeR = -Math.max(0, -Math.sin(t * 6 + 1.2)) * 0.7;
+    T.shL = -w * 0.5; T.shR = w * 0.5; T.elL = 0.3; T.elR = 0.3;
+  } else if (fs.pose === 'sit') {
+    T.hipL = T.hipR = Math.PI / 2; T.kneeL = T.kneeR = -Math.PI / 2; T.shL = T.shR = 0.9; T.elL = T.elR = 0.5;
+  }
+  if (fs.carry) { T.shR = 1.1; T.elR = 1.0; }
+  if (fs.reach) { T.shR = 2.0; T.elR = 0.3; }
+  Object.keys(jc).forEach(n => { jc[n] += (T[n] - jc[n]) * 0.2; J[n].rotation.x = jc[n]; });
+  fig.position.set(fs.x, 0, fs.z); fig.rotation.y = fs.rot;
+  body.position.y = fs.y + (walking ? 0.02 * Math.abs(Math.sin(t * 6)) : 0);
+}
+
+const arViews = {};
+[['find', 'findGL'], ['place', 'placeGL'], ['focus', 'focusGL'], ['anchor', 'anchorGL']].forEach(([k, id]) => {
+  const v = makeView(id, 7); v.camera.fov = 68; v.camera.near = 0.05; v.camera.far = 40; v.camera.rotation.order = 'YXZ'; arViews[k] = v;
+});
+const insetV = makeView('insetGL', 7);                    // the small room view: a camera in the corner of the room that also sees layer 1
+insetV.camera.fov = 76; insetV.camera.near = 0.1; insetV.camera.layers.enable(1);
+insetV.camera.position.set(0, 2.7, 4.9); insetV.camera.lookAt(0, 0.45, 1.4);
+
+// 5) phone-down mode: a calm, slowly pulsing sphere (no sound, no alarm)
+const pdV = makeView('pdGL', 9.5);
+const pdSphere = new THREE.Mesh(new THREE.SphereGeometry(1.7, 64, 64),
+  new THREE.MeshPhysicalMaterial({ color: 0xb4ebdd, emissive: 0x5fc3ab, emissiveIntensity: 0.35, roughness: 0.35, clearcoat: 0.6 }));
+pdV.scene.add(pdSphere);
+
+/* Looking around the room: the camera stays where the student sits, and dragging turns the phone left, right, up or down.
+   The desk and the placed totem stay where they are in the room. */
+const POSES = {                                   // where the camera stands and looks (metres, radians)
+  home:  { x: 0,    y: 1.4,  z: 1.5, yaw: 0,            pitch: -0.3,  roll: 0 },     // sitting at the desk
+  phone: { x: -2.0, y: 0.95, z: 2.5, yaw: -Math.PI / 2, pitch: -0.45, roll: 0 },     // in the student's hand, on the bed
+  tv:    { x: 1.55, y: 0.95, z: 2.2, yaw: -Math.PI / 2, pitch: -0.2,  roll: 0 },     // in the student's hand, on the sofa
+  snack: { x: -1.5, y: 1.2,  z: 3.5, yaw: Math.PI,      pitch: -0.3,  roll: 0 },     // in the student's hand, at the fridge
+  lift:  { x: 0.05, y: 1.65, z: 1.4, yaw: 0.2,          pitch: 0.75,  roll: 0.3 },   // phone picked up and tilted
+};
+const cam = { ...POSES.home };
+let anim = null;
+const wrapPI = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+function glide(to, ms) {
+  if (reduceMotion) { Object.assign(cam, to); anim = null; return; }
+  anim = { from: { ...cam }, to: { ...to, yaw: cam.yaw + wrapPI(to.yaw - cam.yaw) }, t0: performance.now(), ms };
+}
+function stepCam(now) {
+  if (!anim) return;
+  const k = Math.min(1, (now - anim.t0) / anim.ms), e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+  ['x', 'y', 'z', 'yaw', 'pitch', 'roll'].forEach(n => cam[n] = anim.from[n] + (anim.to[n] - anim.from[n]) * e);
+  if (k >= 1) anim = null;
+}
+let placed = { x: 0.05, z: -0.42 };               // where the totem was placed on the desk (world position)
+const raycaster = new THREE.Raycaster(), deskPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -DESK_Y), hit = new THREE.Vector3();
+['find', 'place', 'focus', 'anchor'].forEach((name) => {
+  const el = $('s-' + name); let down = null;
+  el.addEventListener('pointerdown', (e) => { if (e.target.closest('button,.card,.pill,.chip')) return; anim = null; down = { x: e.clientX, y: e.clientY, yaw: cam.yaw, pitch: cam.pitch, moved: false }; el.setPointerCapture(e.pointerId); });
+  el.addEventListener('pointermove', (e) => {
+    if (!down) return; const dx = e.clientX - down.x, dy = e.clientY - down.y;
+    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) down.moved = true;
+    if (down.moved) { cam.yaw = down.yaw + dx * 0.006; cam.pitch = Math.max(-0.9, Math.min(0.8, down.pitch + dy * 0.004)); }   // drag right = look left, drag down = look up
+  });
+  el.addEventListener('pointerup', (e) => {
+    if (down && !down.moved && current === 'place') {                        // a tap on the desk chooses the totem spot
+      const v = arViews.place, r = v.canvas.getBoundingClientRect();
+      raycaster.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), v.camera);
+      if (raycaster.ray.intersectPlane(deskPlane, hit)) { placed = { x: Math.max(-0.62, Math.min(0.62, hit.x)), z: Math.max(-0.9, Math.min(-0.3, hit.z)) }; }
+    }
+    down = null;
+  });
+});
+
+/* Distraction demos inside the room. Tapping a tempting thing "moves the student" there, the totem goes out of view,
+   then Langkah sends a gentle reminder; tapping it brings the student back to the desk. */
+const HS = { phone: new THREE.Vector3(-2.4, 0.66, 2.2), tv: new THREE.Vector3(2.85, 1.0, 2.2), snack: new THREE.Vector3(-1.5, 1.05, 4.33) };
+const SCN = {
+  phone: { msg: 'Demo: the student takes the phone to bed and scrolls social media', away: true, title: 'Your totem is waiting', sub: 'Ready to come back to one small step? Tap to return.' },
+  tv:    { msg: 'Demo: the student takes the phone to the sofa to watch TV. The totem is out of view', title: 'Still on your step?', sub: 'You moved away from your desk. Your totem is waiting. Tap to return.' },
+  snack: { msg: 'Demo: the student takes the phone to the fridge for snacks. The totem is out of view', title: 'Quick snack, or drifting?', sub: 'Your totem is waiting at your desk. Tap to return.' },
+  lift:  { msg: 'Demo: the student picks the phone up off its stand. Tracking is lost', title: 'Phone picked up', sub: 'Back to your step? Your totem is waiting. Tap to return.' },
+};
+const DEFAULT_HINT = 'Demo: drag to turn the phone. Tap something tempting';
+/* "Now playing" pop-up: shows that the student is listening in another app. No audio is played by Langkah.
+   To use a real cover image, put its file path or URL in cover (placeholder shown if empty). */
+const NOW_PLAYING = { title: 'Ditto', artist: 'NewJeans', cover: '' };
+$('npTitle').textContent = NOW_PLAYING.title; $('npArtist').textContent = NOW_PLAYING.artist;
+if (NOW_PLAYING.cover) { $('npCover').style.backgroundImage = 'url("' + NOW_PLAYING.cover + '")'; $('npCover').textContent = ''; }
+let scnTimers = [];
+function later(ms, fn) { scnTimers.push(setTimeout(fn, ms)); }
+function clearScnTimers() { scnTimers.forEach(clearTimeout); scnTimers = []; }
+const WALK = 3000;
+function startScenario(k) {
+  if (scn) return;
+  initAudio(); scn = k; bannerMode = 'scn'; const s = SCN[k], fast = k === 'lift';
+  $('focusHint').textContent = s.msg; $('bnTitle').textContent = s.title; $('bnSub').textContent = s.sub;
+  if (fast) { fs.reach = true; glide(POSES.lift, 900); } else { glide(POSES[k], WALK); figGo(k, WALK); }   // the phone travels with the student
+  if (k === 'tv') tvOn = true;
+  const arrive = fast ? 1100 : WALK + 300;
+  if (s.away) later(arrive, () => $('away').classList.add('show'));
+  later(arrive + (s.away ? 2500 : 2200), () => { $('banner').classList.add('show'); chime(); });
+}
+function returnToDesk() {
+  if (!scn) return;
+  clearScnTimers(); scn = 'back'; const far = fs.x < -0.5 || fs.x > 0.5 || fs.z > 1; const ms = far ? WALK : 1200;
+  glide(POSES.home, ms); figGo('home', ms); fs.reach = false;
+  $('focusHint').textContent = 'Back at the desk. The totem stayed where it was placed';
+  later(ms, () => { scn = null; tvOn = false; pulseStart = performance.now(); $('focusHint').textContent = DEFAULT_HINT; });
+}
+function resetScenario() {
+  clearScnTimers();
+  if (scn) { scn = null; tvOn = false; anim = null; Object.assign(cam, POSES.home); figReset(); $('focusHint').textContent = DEFAULT_HINT; }
+}
+const hsEls = [...document.querySelectorAll('#s-focus .hs')];
+hsEls.forEach(b => b.addEventListener('click', () => startScenario(b.dataset.k)));
+const fwd = new THREE.Vector3(), tmp = new THREE.Vector3();
+function inFront(v, pos) { v.camera.getWorldDirection(fwd); return tmp.copy(pos).sub(v.camera.position).dot(fwd) > 0.05; }
+function updateFocusOverlay(v) {
+  v.camera.updateMatrixWorld();
+  const scr = $('s-focus'), W = scr.clientWidth, H = scr.clientHeight;
+  hsEls.forEach(b => {
+    const pos = HS[b.dataset.k], p = pos.clone().project(v.camera), ok = !scn && inFront(v, pos) && Math.abs(p.x) < 0.8 && p.y < 0.5 && p.y > -0.5;
+    b.style.display = ok ? 'block' : 'none';
+    if (ok) b.style.transform = `translate(${(p.x * 0.5 + 0.5) * W}px,${(-p.y * 0.5 + 0.5) * H}px) translate(-50%,-50%)`;
+  });
+  const tpos = new THREE.Vector3(placed.x, DESK_Y + 0.1, placed.z), tp = tpos.clone().project(v.camera);
+  const seen = inFront(v, tpos) && Math.abs(tp.x) < 0.95 && Math.abs(tp.y) < 0.95, trk = $('trk');
+  const txt = seen ? '● Totem in view' : '○ Totem out of view. Look back at your desk';
+  if (trk.textContent !== txt) { trk.textContent = txt; trk.style.background = seen ? '' : '#ffe2b8'; trk.style.color = seen ? '' : '#8a5200'; }
+}
+
+function resizeAll() { [breath, totemV, ...Object.values(arViews), insetV, pdV].forEach(v => v.resize()); }
+window.addEventListener('resize', resizeAll); resizeAll();
+
+/* ------------------------- Frame loop ------------------------- */
+const CYCLE = BOX * 4;
+const PHASES = ['Breathe in', 'Hold', 'Breathe out', 'Pause'];
+const phaseOf = (c) => Math.min(3, Math.floor(c / BOX));
+// 0 = empty, 1 = full: grows while breathing in, stays full on the hold, shrinks while breathing out, stays empty on the pause
+const ease = (c) => {
+  const i = phaseOf(c), p = (c % BOX) / BOX, soft = (x) => 0.5 - 0.5 * Math.cos(Math.PI * x);
+  return i === 0 ? soft(p) : i === 1 ? 1 : i === 2 ? 1 - soft(p) : 0;
+};
+const fmt = (s) => Math.floor(s / 60) + ':' + String(Math.max(0, s) % 60).padStart(2, '0');
+const fmt2 = (s) => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(Math.max(0, s) % 60).padStart(2, '0');
+let stressStart = 0, stressRunning = false, breakStart = 0, pdStart = 0;
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (current === 'stress') {
+    const t = stressRunning ? (now - stressStart) / 1000 : 0;
+    const b = stressRunning ? ease(t % CYCLE) : 0;
+    const min = 0.62, max = reduceMotion ? 0.8 : 1.0;
+    sphere.scale.setScalar(min + (max - min) * b); sphere.rotation.y = t * 0.15;
+    const left = Math.ceil(SESSION_SECONDS - t);
+    $('stressTimer').textContent = fmt(left);
+    if (stressRunning) {
+      $('phase').textContent = left <= 0 ? 'Well done' : PHASES[phaseOf(t % CYCLE)];
+      toneTo(($('tonesBox').checked && left > 0) ? 0.03 + 0.09 * b : 0, 450 + 600 * b);
+      if (left <= 0) stressRunning = false;
+    }
+    breath.renderer.render(breath.scene, breath.camera);
+  } else if (current === 'totem') {
+    if (!dragging) totemP.rotation.y += 0.008 * spin * 2;
+    totemV.renderer.render(totemV.scene, totemV.camera);
+  } else if (current === 'timer') {
+    const left = Math.max(0, FOCUS_SECONDS - (now - sessionStart) / 1000);
+    $('timerTime').textContent = fmt2(Math.ceil(left));
+    $('timerArc').setAttribute('stroke-dashoffset', String(326.7 * (1 - left / FOCUS_SECONDS)));
+  } else if (arViews[current]) {
+    const v = arViews[current], t = now / 1000;
+    stepCam(now);
+    v.camera.position.set(cam.x, cam.y, cam.z); v.camera.rotation.set(cam.pitch, cam.yaw, cam.roll);
+    totem.visible = current !== 'find'; setGhost(current === 'place');
+    let k = 1;
+    if (current === 'focus') { const pt = (now - pulseStart) / 1000; if (pt < 1.6 && !reduceMotion) k = 1 + 0.25 * Math.sin(Math.PI * pt / 1.6); }
+    totem.scale.setScalar(TS * k); totem.position.set(placed.x, DESK_Y + 1.02 * TS * k, placed.z); totem.rotation.y = reduceMotion ? 0.6 : t * 0.4;
+    tvMat.emissiveIntensity = tvOn ? 0.4 + 0.08 * Math.sin(t * 9) : 0; tvLight.intensity = tvOn ? 0.7 : 0;
+    phoneLight.intensity = scn === 'phone' ? 0.8 + 0.4 * Math.sin(t * 6) : 0.15;
+    if (current === 'focus') {
+      $('focusTime').textContent = fmt2(Math.max(0, FOCUS_SECONDS - Math.floor((now - sessionStart) / 1000))) + ' left';
+      updateFocusOverlay(v);
+      stepFig(now, t);
+      rig.position.set(cam.x, cam.y, cam.z); rig.rotation.set(cam.pitch, cam.yaw, cam.roll);
+      halo.position.set(placed.x, DESK_Y + 0.005, placed.z); beam.position.set(placed.x, DESK_Y + 0.25, placed.z);
+      insetV.renderer.render(room, insetV.camera);
+    }
+    v.renderer.render(room, v.camera);
+  } else if (current === 'phonedown') {
+    const t = (now - pdStart) / 1000;
+    pdSphere.scale.setScalar(reduceMotion ? 1 : 1 + 0.04 * Math.sin(t * 0.8));
+    $('pdTime').textContent = fmt2(FOCUS_SECONDS - Math.floor(t));
+    pdV.renderer.render(pdV.scene, pdV.camera);
+  } else if (current === 'break') {
+    const left = Math.max(0, BREAK_SECONDS - (now - breakStart) / 1000);
+    $('breakTime').textContent = fmt2(Math.ceil(left));
+    $('breakArc').setAttribute('stroke-dashoffset', String(326.7 * (1 - left / BREAK_SECONDS)));
+    if (left <= 0 && !breakDone) {                    // the break is over: a soft chime and a gentle banner, even if the student is in another app
+      breakDone = true; noiseTo(0); chime();
+      bannerMode = 'break'; $('bnTitle').textContent = 'Your break is over'; $('bnSub').textContent = 'Ready to come back to one small step? Tap to return.';
+      $('banner').classList.add('show');
+    }
+  }
+}
+requestAnimationFrame(frame);
+
+/* ------------------------- Screen buttons ------------------------- */
+$('talk').addEventListener('click', () => $('sheet').classList.add('open'));
+$('closeSheet').addEventListener('click', () => $('sheet').classList.remove('open'));
+$('callBtn').innerHTML = 'Call<br><span style="font-size:14px;font-weight:600">' + SUPPORT_NUMBER + '</span>';
+let callTimer = null;
+$('callBtn').addEventListener('click', () => {
+  $('dialNum').textContent = SUPPORT_NUMBER; $('dialSt').textContent = 'Calling...'; $('dialer').classList.add('show');
+  let sec = 0; clearInterval(callTimer);
+  callTimer = setInterval(() => { sec++; if (sec >= 3) $('dialSt').textContent = fmt2(sec - 3); }, 1000);
+});
+$('endCall').addEventListener('click', () => { clearInterval(callTimer); $('dialer').classList.remove('show'); });
+$('bookBtn').addEventListener('click', () => { $('bookNote').textContent = 'You choose what to share. Nothing is sent to the university until you confirm.'; $('booking').classList.add('show'); });
+$('cancelBook').addEventListener('click', () => $('booking').classList.remove('show'));
+document.querySelectorAll('.chips').forEach(g => g.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  g.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', 'false')); b.setAttribute('aria-pressed', 'true');
+}));
+$('confirmBook').addEventListener('click', () => {
+  const day = document.querySelector('#dayChips [aria-pressed=true]').textContent, time = document.querySelector('#timeChips [aria-pressed=true]').textContent;
+  $('bookNote').textContent = 'Request sent for ' + day + ' at ' + time + '. The Centre will contact you. (Demo: nothing was really sent.)';
+});
+$('tonesBox').addEventListener('change', () => { if (A && A.ctx.state === 'suspended') A.ctx.resume(); });
+document.querySelectorAll('.opt').forEach(o => o.addEventListener('click', () => {      // pick one break activity at a time
+  document.querySelectorAll('.opt').forEach(x => x.setAttribute('aria-pressed', x === o ? 'true' : 'false'));
+}));
+$('startBreak').addEventListener('click', () => go('break'));
+$('startBtn').addEventListener('click', () => { sessionStart = performance.now(); });
+
+
+/* Simulated distraction: the student leaves the app, then Langkah sends a gentle reminder.
+   In the real app, "leaving the app" would be detected by the phone's app lifecycle events, not by a web page. */
+$('brainDump').addEventListener('click', () => toast('Brain dump is a Figma-prototype screen (not part of this API demo).'));
+$('distractBtn').addEventListener('click', () => { if (current !== 'focus') go('focus'); startScenario('phone'); });
+$('breakSkipBtn').addEventListener('click', () => {
+  initAudio();
+  if (current !== 'break') { toast('Start a break first: Pause, choose an option, then Start my break.'); return; }
+  breakStart = performance.now() - (BREAK_SECONDS - 5) * 1000;     // jumps to 5 seconds before the end so the chime can be heard
+});
+$('liftBtn').addEventListener('click', () => {
+  if (current === 'phonedown') {          // phone-down mode: the phone's motion sensor notices the lift (simulated here)
+    initAudio(); bannerMode = 'pd'; chime();
+    $('bnTitle').textContent = 'Phone picked up'; $('bnSub').textContent = 'Ready to come back to one small step? Tap to dismiss.';
+    $('banner').classList.add('show'); clearScnTimers(); later(6500, () => $('banner').classList.remove('show')); return;
+  }
+  if (current !== 'focus') go('focus'); startScenario('lift');
+});
+$('banner').addEventListener('click', () => {
+  if (bannerMode === 'break') { $('banner').classList.remove('show'); go('timer'); return; }
+  if (bannerMode === 'pd') { $('banner').classList.remove('show'); return; }
+  $('away').classList.remove('show'); $('banner').classList.remove('show');
+  if (current !== 'focus') go('focus');
+  returnToDesk();                                   // the camera glides back to the desk and the totem pulses to draw the eye back
+});
+
+/* ------------------------- WebXR: "Place on my desk (AR)" ------------------------- */
+$('allowCam').addEventListener('click', async () => {
+  const supported = !!(navigator.xr && await navigator.xr.isSessionSupported('immersive-ar').catch(() => false));
+  if (!supported) { go('find'); toast('Real AR is not available on this device, so a simulated camera view is shown.'); return; }
+  try {
+    const r = new THREE.WebGLRenderer({ alpha: true, antialias: true }); r.xr.enabled = true;
+    const sc = new THREE.Scene(), cam = new THREE.PerspectiveCamera();
+    sc.add(new THREE.HemisphereLight(0xffffff, 0x88aa99, 1.4));
+    const totem = makeTotem(); totem.scale.setScalar(0.05); totem.visible = false; sc.add(totem);   // about 10 cm tall
+    const reticle = new THREE.Mesh(new THREE.RingGeometry(0.07, 0.09, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x6fbfae }));
+    reticle.matrixAutoUpdate = false; reticle.visible = false; sc.add(reticle);
+    const session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test'] });
+    r.xr.setReferenceSpaceType('local'); await r.xr.setSession(session);
+    const viewer = await session.requestReferenceSpace('viewer');
+    const hitSource = await session.requestHitTestSource({ space: viewer });
+    let placed = false;
+    session.addEventListener('select', () => { if (reticle.visible) { totem.position.setFromMatrixPosition(reticle.matrix); totem.visible = true; placed = true; reticle.visible = false; } });
+    session.addEventListener('end', () => { hitSource.cancel(); r.setAnimationLoop(null); r.dispose(); go('focus'); });
+    r.setAnimationLoop((time, xrFrame) => {
+      if (xrFrame && !placed) {
+        const hits = xrFrame.getHitTestResults(hitSource);
+        if (hits.length) { reticle.visible = true; reticle.matrix.fromArray(hits[0].getPose(r.xr.getReferenceSpace()).transform.matrix); } else reticle.visible = false;
+      }
+      totem.rotation.y = time / 2000; r.render(sc, cam);
+    });
+  } catch (err) { go('find'); toast('AR could not start, so a simulated camera view is shown.'); }
+});
+</script>
+</body>
+</html>
